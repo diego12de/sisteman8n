@@ -1,0 +1,117 @@
+# ============================================================
+# Enjambre SDR - Docker Compose (PostgreSQL)
+# Compatible: Windows (local) + Oracle ARM64 (producción)
+# ============================================================
+# NOTAS MIGRACIÓN:
+# 1. Todas las imágenes son multi-arch (amd64 + arm64).
+# 2. Volúmenes nominados → sin rutas absolutas de Windows.
+# 3. Variables en .env → cambiar solo el .env en producción.
+# ============================================================
+
+services:
+
+  # ─── Base de Datos ────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - TZ=${TZ}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - enjambre_net
+
+  # ─── Motor de Workflows ───────────────────────────────────
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    environment:
+      - GENERIC_TIMEZONE=${TZ}
+      - TZ=${TZ}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      # n8n usa PostgreSQL como su propia BD interna
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - enjambre_net
+
+  # ─── NocoDB (CRM Visual) ─────────────────────────────────
+  # NocoDB conecta directamente a PostgreSQL como backend.
+  # Accede en http://localhost:8080 para gestionar leads.
+  nocodb:
+    image: nocodb/nocodb:latest
+    container_name: nocodb
+    restart: unless-stopped
+    ports:
+      - "${NOCODB_PORT:-8080}:8080"
+    environment:
+      - NC_DB=pg://postgres:5432?u=${POSTGRES_USER}&p=${POSTGRES_PASSWORD}&d=${POSTGRES_DB}
+      - NC_AUTH_JWT_SECRET=${NC_AUTH_JWT_SECRET}
+      - TZ=${TZ}
+    volumes:
+      - nocodb_data:/usr/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - enjambre_net
+
+  # ─── Browserless (Scraping Headless) ─────────────────────
+  browserless:
+    image: ghcr.io/browserless/chromium:latest
+    container_name: browserless
+    restart: unless-stopped
+    ports:
+      - "${BROWSERLESS_PORT:-3000}:3000"
+    environment:
+      - TOKEN=${BROWSERLESS_TOKEN}
+      - TIMEOUT=60000
+      - CONCURRENT=5
+      - QUEUED=10
+    networks:
+      - enjambre_net
+
+  # ─── Gotenberg (HTML → PDF) ──────────────────────────────
+  gotenberg:
+    image: gotenberg/gotenberg:latest
+    container_name: gotenberg
+    restart: unless-stopped
+    ports:
+      - "${GOTENBERG_PORT:-3001}:3000"
+    networks:
+      - enjambre_net
+
+# ─── Volúmenes Nominados (portables entre SO) ──────────────
+volumes:
+  pg_data:
+  n8n_data:
+  nocodb_data:
+
+    # ─── Red Interna ───────────────────────────────────────────
+networks:
+  enjambre_net:
+    driver: bridge
